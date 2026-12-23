@@ -7,6 +7,7 @@ headlessly and reused by future multi-world simulation runners.
 from __future__ import annotations
 
 import random
+from collections import deque
 from typing import Iterator
 
 # Direction order is stable so seeded simulations are reproducible.
@@ -20,7 +21,7 @@ DIRECTIONS: tuple[tuple[int, int], ...] = (
 EMPTY = -1
 DEFAULT_WORLD_WIDTH = 240
 DEFAULT_WORLD_HEIGHT = 160
-DEFAULT_FOOD_TARGET = 48
+DEFAULT_FOOD_TARGET = 16
 INITIAL_WORM_LENGTH = 9
 GROWTH_PER_FOOD = 5
 INITIAL_ENERGY = 420
@@ -90,7 +91,7 @@ class CircularBody:
 class Worm:
     """Autonomous worm with time-aware A* path planning and escape checks."""
 
-    MAX_FOOD_ROUTE_ATTEMPTS = 16
+    MAX_FOOD_ROUTE_ATTEMPTS = 4
 
     def __init__(self, tail_to_head: list[int]) -> None:
         self.body = CircularBody(tail_to_head)
@@ -269,24 +270,28 @@ class Worm:
         food_target: int,
     ) -> tuple[list[int], int] | None:
         """Predict the complete body and pending growth after a candidate route."""
-        body = self._body_tail_to_head()
+        # A route can be long and the body can contain thousands of cells.
+        # deque.popleft() and set membership keep each simulated move O(1),
+        # avoiding repeated linear scans and list.pop(0) shifts.
+        body = deque(self._body_tail_to_head())
+        occupied_cells = set(body)
         growth = self.growth_pending
 
         for destination in path:
             growing = growth > 0
-            if destination in body and (growing or destination != body[0]):
+            if destination in occupied_cells and (growing or destination != body[0]):
                 return None
             if growing:
                 growth -= 1
             else:
-                body.pop(0)
+                released_tail = body.popleft()
+                occupied_cells.remove(released_tail)
             body.append(destination)
+            occupied_cells.add(destination)
             if destination == food_target:
                 growth += GROWTH_PER_FOOD
 
-        if len(body) != len(set(body)):
-            return None
-        return body, growth
+        return list(body), growth
 
     def _has_tail_escape(
         self,

@@ -1,7 +1,12 @@
 import unittest
 from unittest.mock import patch
 
-from wormsim.core import CircularBody, WormColony, WormWorld
+from wormsim.core import (
+    DEFAULT_FOOD_TARGET,
+    CircularBody,
+    WormColony,
+    WormWorld,
+)
 
 
 class CircularBodyTests(unittest.TestCase):
@@ -24,6 +29,25 @@ class CircularBodyTests(unittest.TestCase):
 
 
 class WormWorldTests(unittest.TestCase):
+    def test_default_food_target_is_reduced_for_multiple_worms(self):
+        world = WormWorld(seed=3)
+        self.assertEqual(DEFAULT_FOOD_TARGET, 16)
+        self.assertEqual(world.food_count, 16)
+
+    def test_path_simulation_preserves_unique_body_cells_with_growth(self):
+        world = WormWorld(width=48, height=36, seed=123, food_target=0)
+        worm = world.worm
+        first_step = worm.head_index + 1
+        second_step = first_step + 1
+
+        simulated = worm._simulate_path([first_step, second_step], first_step)
+
+        self.assertIsNotNone(simulated)
+        body_after, growth_after = simulated
+        self.assertEqual(len(body_after), worm.length + 2)
+        self.assertEqual(len(body_after), len(set(body_after)))
+        self.assertEqual(growth_after, 4)
+
     def test_each_move_is_exactly_one_integer_cardinal_cell(self):
         world = WormWorld(width=48, height=36, seed=4, food_target=0)
         old_x, old_y = world.worm.head_xy(world.width)
