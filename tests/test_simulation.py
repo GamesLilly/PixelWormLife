@@ -3,6 +3,7 @@ from unittest.mock import patch
 
 from wormsim.core import (
     DEFAULT_FOOD_TARGET,
+    DEFAULT_INITIAL_POPULATION,
     CircularBody,
     WormColony,
     WormWorld,
@@ -176,8 +177,68 @@ class WormWorldTests(unittest.TestCase):
 
 
 class WormColonyTests(unittest.TestCase):
+    def test_colony_starts_with_eight_active_worms_by_default(self):
+        colony = WormColony(seed=101)
+        self.assertEqual(DEFAULT_INITIAL_POPULATION, 8)
+        self.assertEqual(len(colony.worlds), 8)
+        self.assertEqual(colony.active_count, 8)
+        self.assertEqual(len(set(map(id, colony.worlds))), 8)
+        self.assertEqual(len(set(colony.worm_ids)), 8)
+
+    def test_remove_selected_deactivates_without_deleting_slot_or_history(self):
+        colony = WormColony(
+            width=48, height=36, seed=102, food_target=0, initial_population=3
+        )
+        old_world = colony.worlds[0]
+        old_id = colony.worm_ids[0]
+        self.assertTrue(colony.remove_selected())
+        self.assertEqual(colony.active_count, 2)
+        self.assertFalse(colony.active_flags[0])
+        self.assertIs(colony.worlds[0], old_world)
+        self.assertFalse(colony._record_by_id[old_id]["active"])
+        self.assertTrue(colony._record_by_id[old_id]["alive"])
+        colony.step(5)
+        self.assertEqual(old_world.tick, 0)
+
+    def test_add_worm_reuses_inactive_slot_before_growing_pool(self):
+        colony = WormColony(
+            width=48, height=36, seed=103, food_target=0, initial_population=2
+        )
+        old_id = colony.worm_ids[0]
+        old_world = colony.worlds[0]
+        colony.remove_selected()
+        reused_index = colony.add_worm()
+        self.assertEqual(reused_index, 0)
+        self.assertEqual(len(colony.worlds), 2)
+        self.assertEqual(colony.active_count, 2)
+        self.assertIsNot(colony.worlds[0], old_world)
+        self.assertNotEqual(colony.worm_ids[0], old_id)
+        self.assertFalse(colony._record_by_id[old_id]["active"])
+
+    def test_death_uses_previously_inactive_slot_first(self):
+        colony = WormColony(
+            width=48, height=36, seed=104, food_target=0, initial_population=2
+        )
+        inactive_world = colony.worlds[0]
+        colony.remove_selected()
+        dead_slot = colony.selected_index
+        dead_world = colony.worlds[dead_slot]
+        dead_id = colony.worm_ids[dead_slot]
+        dead_world.worm.energy = 0
+
+        colony.step(1)
+
+        replacement_slot = 0
+        self.assertEqual(colony.active_count, 1)
+        self.assertFalse(colony.active_flags[dead_slot])
+        self.assertTrue(colony.active_flags[replacement_slot])
+        self.assertIsNot(colony.worlds[replacement_slot], inactive_world)
+        self.assertIs(colony.worlds[dead_slot], dead_world)
+        self.assertFalse(colony._record_by_id[dead_id]["alive"])
+        self.assertEqual(colony.death_count, 1)
+
     def test_add_worm_creates_new_independent_world_and_selects_it(self):
-        colony = WormColony(width=48, height=36, seed=5, food_target=12)
+        colony = WormColony(width=48, height=36, seed=5, food_target=12, initial_population=1)
         first = colony.selected_world
         first_food = set(first.food_positions)
 
@@ -192,7 +253,7 @@ class WormColonyTests(unittest.TestCase):
         self.assertEqual(first.food_positions, first_food)
 
     def test_all_worms_continue_simulating_independently(self):
-        colony = WormColony(width=48, height=36, seed=10, food_target=8)
+        colony = WormColony(width=48, height=36, seed=10, food_target=8, initial_population=1)
         colony.add_worm()
         first, second = colony.worlds
         expected_second = WormWorld(width=48, height=36, seed=11, food_target=8, spawn_randomly=True)
@@ -212,7 +273,7 @@ class WormColonyTests(unittest.TestCase):
 
 
     def test_colony_respawns_dead_worm_in_same_population_slot(self):
-        colony = WormColony(width=48, height=36, seed=40, food_target=0)
+        colony = WormColony(width=48, height=36, seed=40, food_target=0, initial_population=1)
         old_world = colony.worlds[0]
         old_id = colony.worm_ids[0]
         worm = old_world.worm
@@ -245,7 +306,7 @@ class WormColonyTests(unittest.TestCase):
         self.assertNotEqual(first.worm.head_index, second.worm.head_index)
 
     def test_multiple_worms_keep_fixed_population_after_respawn(self):
-        colony = WormColony(width=48, height=36, seed=90, food_target=0)
+        colony = WormColony(width=48, height=36, seed=90, food_target=0, initial_population=1)
         colony.add_worm()
         colony.add_worm()
         population = len(colony.worlds)
@@ -260,7 +321,7 @@ class WormColonyTests(unittest.TestCase):
         self.assertTrue(colony.worlds[1].worm.alive)
 
     def test_dead_worm_statistics_are_retained_after_respawn(self):
-        colony = WormColony(width=48, height=36, seed=121, food_target=0)
+        colony = WormColony(width=48, height=36, seed=121, food_target=0, initial_population=1)
         old_id = colony.worm_ids[0]
         colony.worlds[0].worm.energy = 0
         colony.step(1)
@@ -272,13 +333,13 @@ class WormColonyTests(unittest.TestCase):
         self.assertTrue(colony.records[1]["alive"])
 
     def test_live_worm_survival_time_is_updated(self):
-        colony = WormColony(width=48, height=36, seed=122, food_target=0)
+        colony = WormColony(width=48, height=36, seed=122, food_target=0, initial_population=1)
         colony.step(7)
         self.assertEqual(colony.records[0]["survival_ticks"], 7)
         self.assertTrue(colony.records[0]["alive"])
 
     def test_selecting_and_resetting_world_does_not_replace_other_worlds(self):
-        colony = WormColony(width=48, height=36, seed=20, food_target=6)
+        colony = WormColony(width=48, height=36, seed=20, food_target=6, initial_population=1)
         colony.add_worm()
         first = colony.worlds[0]
         colony.select(0)

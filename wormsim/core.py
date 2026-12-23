@@ -22,6 +22,7 @@ EMPTY = -1
 DEFAULT_WORLD_WIDTH = 240
 DEFAULT_WORLD_HEIGHT = 160
 DEFAULT_FOOD_TARGET = 16
+DEFAULT_INITIAL_POPULATION = 8
 INITIAL_WORM_LENGTH = 9
 GROWTH_PER_FOOD = 5
 INITIAL_ENERGY = 420
@@ -643,7 +644,11 @@ class WormWorld:
 
 
 class WormColony:
-    """Maintains a stable population of worms in independent private worlds."""
+    """Manages a reusable pool of independent worm slots.
+
+    Inactive slots keep their last statistics and can be reused whenever a
+    new worm is added or an active worm dies.
+    """
 
     def __init__(
         self,
@@ -651,33 +656,47 @@ class WormColony:
         height: int = DEFAULT_WORLD_HEIGHT,
         seed: int = 1,
         food_target: int = DEFAULT_FOOD_TARGET,
+        initial_population: int = DEFAULT_INITIAL_POPULATION,
     ) -> None:
+        if initial_population < 1:
+            raise ValueError("initial_population must be at least one.")
         self.width = int(width)
         self.height = int(height)
         self.food_target = int(food_target)
-        self._next_seed = int(seed) + 1
-        self._next_worm_id = 2
+        self._next_seed = int(seed)
+        self._next_worm_id = 1
         self.death_count = 0
-
-        first_world = WormWorld(
-            width=self.width,
-            height=self.height,
-            seed=seed,
-            food_target=self.food_target,
-            spawn_randomly=True,
-        )
-        self.worlds: list[WormWorld] = [first_world]
-        self.worm_ids: list[int] = [1]
+        self.worlds: list[WormWorld] = []
+        self.worm_ids: list[int] = []
+        self.active_flags: list[bool] = []
         self.selected_index = 0
         self.records: list[dict[str, int | bool]] = []
         self._record_by_id: dict[int, dict[str, int | bool]] = {}
-        self._register_record(1, first_world)
+
+        for _ in range(initial_population):
+            worm_id, world = self._create_world()
+            self.worlds.append(world)
+            self.worm_ids.append(worm_id)
+            self.active_flags.append(True)
+            self._register_record(worm_id, world)
+
+    @property
+    def active_count(self) -> int:
+        return sum(self.active_flags)
+
+    @property
+    def active_indices(self) -> tuple[int, ...]:
+        return tuple(index for index, active in enumerate(self.active_flags) if active)
 
     def _register_record(self, worm_id: int, world: WormWorld) -> None:
         record: dict[str, int | bool] = {
-            "worm_id": worm_id, "length": world.worm.length,
-            "food_eaten": world.worm.food_eaten, "energy": world.worm.energy,
-            "survival_ticks": world.tick, "alive": True,
+            "worm_id": worm_id,
+            "length": world.worm.length,
+            "food_eaten": world.worm.food_eaten,
+            "energy": world.worm.energy,
+            "survival_ticks": world.tick,
+            "alive": world.worm.alive,
+            "active": True,
         }
         self.records.append(record)
         self._record_by_id[worm_id] = record
@@ -692,12 +711,15 @@ class WormColony:
 
     @property
     def selected_world(self) -> WormWorld:
-        """Currently highlighted worm, retained for compatibility."""
+        """Currently highlighted active worm."""
         return self.worlds[self.selected_index]
 
     @property
     def total_food_eaten(self) -> int:
-        return sum(world.worm.food_eaten for world in self.worlds)
+        return sum(
+            self.worlds[index].worm.food_eaten
+            for index in self.active_indices
+        )
 
     def _create_world(self) -> tuple[int, WormWorld]:
         worm_id = self._next_worm_id
@@ -714,43 +736,88 @@ class WormColony:
         return worm_id, world
 
     def add_worm(self) -> int:
-        """Add a worm and its private plane; return the new population slot."""
+        """Activate an inactive slot first, or append a new slot if needed."""
         worm_id, world = self._create_world()
-        self.worlds.append(world)
-        self.worm_ids.append(worm_id)
+        inactive_index = next(
+            (index for index, active in enumerate(self.active_flags) if not active),
+            None,
+        )
+        if inactive_index is None:
+            inactive_index = len(self.worlds)
+            self.worlds.append(world)
+            self.worm_ids.append(worm_id)
+            self.active_flags.append(True)
+        else:
+            previous_id = self.worm_ids[inactive_index]
+            self._update_record(previous_id, self.worlds[inactive_index])
+            self._record_by_id[previous_id]["active"] = False
+            self.worlds[inactive_index] = world
+            self.worm_ids[inactive_index] = worm_id
+            self.active_flags[inactive_index] = True
         self._register_record(worm_id, world)
-        self.selected_index = len(self.worlds) - 1
-        return self.selected_index
+        self.selected_index = inactive_index
+        return inactive_index
+
+    def remove_selected(self) -> bool:
+        """Deactivate the selected worm without deleting its world or history."""
+        if self.active_count <= 1:
+            return False
+        index = self.selected_index
+        worm_id = self.worm_ids[index]
+        world = self.worlds[index]
+        self._update_record(worm_id, world)
+        self._record_by_id[worm_id]["active"] = False
+        self.active_flags[index] = False
+        self.selected_index = self.active_indices[0]
+        return True
 
     def select(self, index: int) -> None:
-        if index < 0 or index >= len(self.worlds):
-            raise IndexError("Worm index out of range.")
+        if index < 0 or index >= len(self.worlds) or not self.active_flags[index]:
+            raise IndexError("Worm index is not active.")
         self.selected_index = index
 
     def reset_selected(self) -> None:
-        """Manually replace the highlighted worm without counting a death."""
+        """Replace the highlighted worm while retaining its previous record."""
         old_id = self.worm_ids[self.selected_index]
         self._update_record(old_id, self.worlds[self.selected_index])
-        self._record_by_id[old_id]["alive"] = False
+        self._record_by_id[old_id]["active"] = False
         worm_id, world = self._create_world()
         self.worlds[self.selected_index] = world
         self.worm_ids[self.selected_index] = worm_id
         self._register_record(worm_id, world)
 
     def step(self, steps: int = 1) -> None:
-        """Advance all worlds in lockstep and respawn any worm that dies."""
+        """Advance active worlds and reuse inactive slots when worms die."""
         if steps < 0:
             raise ValueError("steps cannot be negative.")
         for _ in range(steps):
-            for index in range(len(self.worlds)):
+            # Snapshot the active slots: a replacement activated in a slot
+            # later in the list must not receive an extra tick in this round.
+            for index in self.active_indices:
+                if not self.active_flags[index]:
+                    continue
                 world = self.worlds[index]
                 worm_id = self.worm_ids[index]
                 world.step(1)
                 self._update_record(worm_id, world)
                 if not world.worm.alive:
-                    self._record_by_id[worm_id]["alive"] = False
+                    self._record_by_id[worm_id]["active"] = False
                     self.death_count += 1
+
+                    # Prefer a slot that was already inactive before this
+                    # death. If none exists, replace the dead slot itself.
+                    replacement_index = next(
+                        (
+                            slot for slot, active in enumerate(self.active_flags)
+                            if not active
+                        ),
+                        index,
+                    )
+                    self.active_flags[index] = False
                     replacement_id, replacement = self._create_world()
-                    self.worlds[index] = replacement
-                    self.worm_ids[index] = replacement_id
+                    self.worlds[replacement_index] = replacement
+                    self.worm_ids[replacement_index] = replacement_id
+                    self.active_flags[replacement_index] = True
                     self._register_record(replacement_id, replacement)
+                    if self.selected_index == index:
+                        self.selected_index = replacement_index
