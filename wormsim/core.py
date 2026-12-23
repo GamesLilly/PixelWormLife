@@ -362,3 +362,66 @@ class WormWorld:
             food_target=self.food_target,
             initial_length=INITIAL_WORM_LENGTH,
         )
+
+
+
+class WormColony:
+    """Owns multiple autonomous worms, each in a separate private world."""
+
+    def __init__(
+        self,
+        width: int = DEFAULT_WORLD_WIDTH,
+        height: int = DEFAULT_WORLD_HEIGHT,
+        seed: int = 1,
+        food_target: int = DEFAULT_FOOD_TARGET,
+    ) -> None:
+        self.width = int(width)
+        self.height = int(height)
+        self.food_target = int(food_target)
+        self._next_seed = int(seed) + 1
+        self.worlds: list[WormWorld] = [
+            WormWorld(
+                width=self.width,
+                height=self.height,
+                seed=seed,
+                food_target=self.food_target,
+            )
+        ]
+        self.selected_index = 0
+
+    @property
+    def selected_world(self) -> WormWorld:
+        return self.worlds[self.selected_index]
+
+    def add_worm(self) -> int:
+        """Create a worm with a completely independent plane and food supply."""
+        world = WormWorld(
+            width=self.width,
+            height=self.height,
+            seed=self._next_seed,
+            food_target=self.food_target,
+        )
+        self._next_seed += 1
+        self.worlds.append(world)
+        self.selected_index = len(self.worlds) - 1
+        return self.selected_index
+
+    def select(self, index: int) -> None:
+        if index < 0 or index >= len(self.worlds):
+            raise IndexError("Worm index out of range.")
+        self.selected_index = index
+
+    def reset_selected(self) -> None:
+        previous = self.selected_world
+        self.worlds[self.selected_index] = WormWorld(
+            width=previous.width,
+            height=previous.height,
+            seed=self._next_seed,
+            food_target=previous.food_target,
+        )
+        self._next_seed += 1
+
+    def step(self, steps: int = 1) -> None:
+        """Advance every living world; viewing another worm never pauses it."""
+        for world in self.worlds:
+            world.step(steps)
