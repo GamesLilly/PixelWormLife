@@ -338,6 +338,22 @@ class WormColonyTests(unittest.TestCase):
         self.assertEqual(colony.records[0]["survival_ticks"], 7)
         self.assertTrue(colony.records[0]["alive"])
 
+    def test_death_body_snapshot_is_drained_once_without_retaining_old_world(self):
+        colony = WormColony(
+            width=48, height=36, seed=123, food_target=0, initial_population=1
+        )
+        old_world = colony.worlds[0]
+        old_id = colony.worm_ids[0]
+        expected_body = tuple(old_world.worm.body.segments_head_to_tail())
+        old_world.worm.energy = 0
+
+        colony.step(1)
+
+        self.assertIsNot(colony.worlds[0], old_world)
+        self.assertEqual(colony.worm_ids[0], old_id + 1)
+        self.assertEqual(colony.drain_death_events(), ((old_id, expected_body),))
+        self.assertEqual(colony.drain_death_events(), ())
+
     def test_selecting_and_resetting_world_does_not_replace_other_worlds(self):
         colony = WormColony(width=48, height=36, seed=20, food_target=6, initial_population=1)
         colony.add_worm()

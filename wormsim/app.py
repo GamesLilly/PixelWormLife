@@ -179,10 +179,35 @@ def _scroll_to_show_record(scroll: int, row_index: int, total: int) -> int:
     return scroll
 
 
+def _body_segment_color(
+    color: tuple[int, int, int], offset_from_head: int
+) -> tuple[int, int, int]:
+    if offset_from_head == 0:
+        return tuple(min(255, channel + 50) for channel in color)
+    shade = 0.58 + 0.42 * (1 - min(offset_from_head, 100) / 100)
+    return tuple(int(channel * shade) for channel in color)
+
+
+def _bake_death_events(
+    dead_layer: pygame.Surface,
+    events: tuple[tuple[int, tuple[int, ...]], ...],
+) -> None:
+    """Merge newly deceased bodies into one persistent transparent image."""
+    for worm_id, body_head_to_tail in events:
+        color = _worm_color(worm_id)
+        for offset in range(len(body_head_to_tail) - 1, -1, -1):
+            index = body_head_to_tail[offset]
+            point = (index % WORLD_WIDTH, index // WORLD_WIDTH)
+            segment_color = _body_segment_color(color, offset)
+            # One RGBA pixel per grid cell; later deaths replace overlapping pixels.
+            dead_layer.set_at((*point, *segment_color, 190))
+
+
 def _render_all_worlds(
     colony: WormColony,
     surface: pygame.Surface,
     scaled_surface: pygame.Surface,
+    dead_layer: pygame.Surface,
 ) -> None:
     """Overlay every independent plane on the shared display grid.
 
@@ -190,8 +215,9 @@ def _render_all_worlds(
     overlapping cells are drawn in worm-ID order, with each worm's own color.
     """
     surface.fill(COLORS["world"])
+    surface.blit(dead_layer, (0, 0))
 
-    # Food is drawn first so that every visible worm body remains on top.
+    # Food is drawn after the cached death image so active entities stay visible.
     for worm_id, world, active in zip(
         colony.worm_ids, colony.worlds, colony.active_flags
     ):
@@ -209,16 +235,8 @@ def _render_all_worlds(
         color = _worm_color(worm_id)
         for offset in range(world.worm.length - 1, -1, -1):
             index = world.worm.body.segment_from_head(offset)
-            x = index % WORLD_WIDTH
-            y = index // WORLD_WIDTH
-            if offset == 0:
-                segment_color = tuple(min(255, channel + 50) for channel in color)
-            else:
-                shade = 0.58 + 0.42 * (
-                    1 - min(offset, 100) / 100
-                )
-                segment_color = tuple(int(channel * shade) for channel in color)
-            surface.set_at((x, y), segment_color)
+            point = (index % WORLD_WIDTH, index // WORLD_WIDTH)
+            surface.set_at(point, _body_segment_color(color, offset))
 
     pygame.transform.scale(surface, scaled_surface.get_size(), scaled_surface)
 
@@ -367,6 +385,8 @@ def main() -> None:
 
     world_surface = pygame.Surface((WORLD_WIDTH, WORLD_HEIGHT))
     scaled_surface = pygame.Surface((WORLD_PIXEL_WIDTH, WORLD_PIXEL_HEIGHT))
+    dead_layer = pygame.Surface((WORLD_WIDTH, WORLD_HEIGHT), pygame.SRCALPHA, 32)
+    dead_layer.fill((0, 0, 0, 0))
     colony = WormColony(seed=1)
     paused = False
     speed_index = 0
@@ -465,13 +485,14 @@ def main() -> None:
             steps = min(int(accumulator), MAX_STEPS_PER_FRAME)
             if steps:
                 colony.step(steps)
+                _bake_death_events(dead_layer, colony.drain_death_events())
                 accumulator -= steps
 
         screen.fill(COLORS["background"])
         pygame.draw.rect(screen, COLORS["border"],
                          (WORLD_X - 1, WORLD_Y - 1, WORLD_PIXEL_WIDTH + 2,
                           WORLD_PIXEL_HEIGHT + 2), width=1, border_radius=2)
-        _render_all_worlds(colony, world_surface, scaled_surface)
+        _render_all_worlds(colony, world_surface, scaled_surface, dead_layer)
         screen.blit(scaled_surface, (WORLD_X, WORLD_Y))
 
         _draw_text(screen, title_font, "PIXEL WORM LIFE", COLORS["text"], (WORLD_X, 18))

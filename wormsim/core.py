@@ -666,6 +666,8 @@ class WormColony:
         self._next_seed = int(seed)
         self._next_worm_id = 1
         self.death_count = 0
+        # Death snapshots are drained by the renderer and baked into one image.
+        self.death_events: list[tuple[int, tuple[int, ...]]] = []
         self.worlds: list[WormWorld] = []
         self.worm_ids: list[int] = []
         self.active_flags: list[bool] = []
@@ -708,6 +710,16 @@ class WormColony:
         record["energy"] = world.worm.energy
         record["survival_ticks"] = world.tick
         record["alive"] = world.worm.alive
+
+    def drain_death_events(self) -> tuple[tuple[int, tuple[int, ...]], ...]:
+        """Return and clear body snapshots for newly deceased worms.
+
+        The UI converts these short-lived events into a single merged raster
+        layer, so historical worm bodies never remain as separate objects.
+        """
+        events = tuple(self.death_events)
+        self.death_events.clear()
+        return events
 
     @property
     def selected_world(self) -> WormWorld:
@@ -801,6 +813,8 @@ class WormColony:
                 world.step(1)
                 self._update_record(worm_id, world)
                 if not world.worm.alive:
+                    body_snapshot = tuple(world.worm.body.segments_head_to_tail())
+                    self.death_events.append((worm_id, body_snapshot))
                     self._record_by_id[worm_id]["active"] = False
                     self.death_count += 1
 
