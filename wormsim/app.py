@@ -161,11 +161,22 @@ def _scroll_from_pointer(pointer_y: int, drag_offset: int, total: int) -> int:
 
 
 def _selected_record_index(colony: WormColony) -> int:
+    """Return the row index in the newest-first table ordering."""
     selected_id = colony.worm_ids[colony.selected_index]
-    return next(
+    record_index = next(
         index for index, record in enumerate(colony.records)
         if int(record["worm_id"]) == selected_id
     )
+    return len(colony.records) - 1 - record_index
+
+
+def _scroll_to_show_record(scroll: int, row_index: int, total: int) -> int:
+    """Adjust the table window only when the requested row is out of view."""
+    if row_index < scroll:
+        return row_index
+    if row_index >= scroll + TABLE_VISIBLE_ROWS:
+        return min(_max_table_scroll(total), row_index - TABLE_VISIBLE_ROWS + 1)
+    return scroll
 
 
 def _render_all_worlds(
@@ -253,7 +264,7 @@ def _draw_statistics_table(
         worm_index = scroll + visible_row
         if worm_index >= total:
             break
-        record = colony.records[worm_index]
+        record = colony.records[total - 1 - worm_index]
         worm_id = int(record["worm_id"])
         alive = bool(record["alive"])
         active = bool(record["active"])
@@ -373,12 +384,13 @@ def main() -> None:
                 if event.button == 1:
                     if ADD_BUTTON_RECT.collidepoint(event.pos):
                         colony.add_worm()
-                        table_scroll = _max_table_scroll(len(colony.records))
+                        table_scroll = 0
                     elif REMOVE_BUTTON_RECT.collidepoint(event.pos):
                         if colony.remove_selected():
-                            table_scroll = min(
-                                _max_table_scroll(len(colony.records)),
-                                max(0, _selected_record_index(colony) - TABLE_VISIBLE_ROWS + 1),
+                            table_scroll = _scroll_to_show_record(
+                                table_scroll,
+                                _selected_record_index(colony),
+                                len(colony.records),
                             )
                     elif TABLE_SCROLLBAR_RECT.collidepoint(event.pos):
                         thumb = _scrollbar_thumb_rect(len(colony.records), table_scroll)
@@ -393,7 +405,7 @@ def main() -> None:
                         row = (event.pos[1] - TABLE_ROW_Y) // TABLE_ROW_HEIGHT
                         selected = table_scroll + row
                         if 0 <= selected < len(colony.records):
-                            selected_record = colony.records[selected]
+                            selected_record = colony.records[len(colony.records) - 1 - selected]
                             if bool(selected_record["alive"]) and bool(selected_record["active"]):
                                 colony.select(colony.worm_ids.index(int(selected_record["worm_id"])))
                 elif event.button == 4 and TABLE_INTERACTION_RECT.collidepoint(event.pos):
@@ -426,7 +438,7 @@ def main() -> None:
                     paused = not paused
                 elif event.key == pygame.K_r:
                     colony.reset_selected()
-                    table_scroll = _max_table_scroll(len(colony.records))
+                    table_scroll = 0
                 elif event.key in (pygame.K_PLUS, pygame.K_EQUALS, pygame.K_KP_PLUS):
                     speed_index = min(speed_index + 1, len(SPEED_LEVELS) - 1)
                 elif event.key in (pygame.K_MINUS, pygame.K_KP_MINUS):
@@ -436,9 +448,10 @@ def main() -> None:
                     current_position = active_indices.index(colony.selected_index)
                     next_index = active_indices[(current_position + 1) % len(active_indices)]
                     colony.select(next_index)
-                    table_scroll = min(
-                        _max_table_scroll(len(colony.records)),
-                        max(0, _selected_record_index(colony) - TABLE_VISIBLE_ROWS + 1),
+                    table_scroll = _scroll_to_show_record(
+                        table_scroll,
+                        _selected_record_index(colony),
+                        len(colony.records),
                     )
 
         speed = SPEED_LEVELS[speed_index]
