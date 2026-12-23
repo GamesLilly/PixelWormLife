@@ -171,7 +171,7 @@ class WormColonyTests(unittest.TestCase):
         colony = WormColony(width=48, height=36, seed=10, food_target=8)
         colony.add_worm()
         first, second = colony.worlds
-        expected_second = WormWorld(width=48, height=36, seed=11, food_target=8)
+        expected_second = WormWorld(width=48, height=36, seed=11, food_target=8, spawn_randomly=True)
 
         colony.step(7)
         expected_second.step(7)
@@ -185,6 +185,55 @@ class WormColonyTests(unittest.TestCase):
         self.assertEqual(second.rng.getstate(), expected_second.rng.getstate())
         self.assertEqual(second.food_positions, expected_second.food_positions)
         self.assertEqual(second.food_count, 8)
+
+
+    def test_colony_respawns_dead_worm_in_same_population_slot(self):
+        colony = WormColony(width=48, height=36, seed=40, food_target=0)
+        old_world = colony.worlds[0]
+        old_id = colony.worm_ids[0]
+        worm = old_world.worm
+        worm.growth_pending = 4
+        x, y = worm.head_xy(old_world.width)
+        for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0)):
+            old_world.occupancy[(y + dy) * old_world.width + x + dx] = 1
+
+        colony.step(1)
+
+        self.assertEqual(len(colony.worlds), 1)
+        self.assertEqual(colony.death_count, 1)
+        self.assertEqual(colony.worm_ids[0], old_id + 1)
+        self.assertIsNot(colony.worlds[0], old_world)
+        self.assertTrue(colony.worlds[0].worm.alive)
+        self.assertEqual(colony.worlds[0].tick, 0)
+
+    def test_random_spawn_places_complete_body_inside_world(self):
+        first = WormWorld(width=48, height=36, seed=77, food_target=5,
+                          spawn_randomly=True)
+        second = WormWorld(width=48, height=36, seed=78, food_target=5,
+                           spawn_randomly=True)
+        first_body = list(first.worm.body.segments_head_to_tail())
+        second_body = list(second.worm.body.segments_head_to_tail())
+
+        self.assertEqual(len(first_body), 9)
+        self.assertEqual(len(second_body), 9)
+        self.assertTrue(all(0 <= cell < first.area for cell in first_body))
+        self.assertTrue(all(0 <= cell < second.area for cell in second_body))
+        self.assertNotEqual(first.worm.head_index, second.worm.head_index)
+
+    def test_multiple_worms_keep_fixed_population_after_respawn(self):
+        colony = WormColony(width=48, height=36, seed=90, food_target=0)
+        colony.add_worm()
+        colony.add_worm()
+        population = len(colony.worlds)
+        dead_world = colony.worlds[1]
+        dead_world.worm.energy = 0
+
+        colony.step(1)
+
+        self.assertEqual(len(colony.worlds), population)
+        self.assertEqual(colony.death_count, 1)
+        self.assertIsNot(colony.worlds[1], dead_world)
+        self.assertTrue(colony.worlds[1].worm.alive)
 
     def test_selecting_and_resetting_world_does_not_replace_other_worlds(self):
         colony = WormColony(width=48, height=36, seed=20, food_target=6)

@@ -539,6 +539,7 @@ class WormWorld:
         seed: int = 1,
         food_target: int = DEFAULT_FOOD_TARGET,
         initial_length: int = INITIAL_WORM_LENGTH,
+        spawn_randomly: bool = False,
     ) -> None:
         if width < initial_length + 4 or height < 5:
             raise ValueError("World is too small for the requested starting worm.")
@@ -551,17 +552,29 @@ class WormWorld:
         self.seed = int(seed)
         self.rng = random.Random(self.seed)
         self.food_target = int(food_target)
+        self.spawn_randomly = bool(spawn_randomly)
         self.occupancy = bytearray(self.area)
         self.food_map = bytearray(self.area)
         self.food_positions: set[int] = set()
         self.tick = 0
 
-        head_x = self.width // 2
-        head_y = self.height // 2
-        tail_to_head = [
-            head_y * self.width + (head_x - offset)
-            for offset in range(initial_length - 1, -1, -1)
-        ]
+        if self.spawn_randomly:
+            margin = initial_length - 1
+            head_x = self.rng.randint(margin, self.width - 1 - margin)
+            head_y = self.rng.randint(margin, self.height - 1 - margin)
+            direction_x, direction_y = self.rng.choice(DIRECTIONS)
+            tail_to_head = [
+                (head_y - direction_y * offset) * self.width
+                + (head_x - direction_x * offset)
+                for offset in range(initial_length - 1, -1, -1)
+            ]
+        else:
+            head_x = self.width // 2
+            head_y = self.height // 2
+            tail_to_head = [
+                head_y * self.width + (head_x - offset)
+                for offset in range(initial_length - 1, -1, -1)
+            ]
         self.worm = Worm(tail_to_head)
         self.worm.prepare_world_buffers(self.area)
         for index in tail_to_head:
@@ -619,12 +632,13 @@ class WormWorld:
             seed=self.seed if seed is None else seed,
             food_target=self.food_target,
             initial_length=INITIAL_WORM_LENGTH,
+            spawn_randomly=self.spawn_randomly,
         )
 
 
 
 class WormColony:
-    """Owns multiple autonomous worms, each in a separate private world."""
+    """Maintains a stable population of worms in independent private worlds."""
 
     def __init__(
         self,
@@ -637,30 +651,48 @@ class WormColony:
         self.height = int(height)
         self.food_target = int(food_target)
         self._next_seed = int(seed) + 1
-        self.worlds: list[WormWorld] = [
-            WormWorld(
-                width=self.width,
-                height=self.height,
-                seed=seed,
-                food_target=self.food_target,
-            )
-        ]
+        self._next_worm_id = 2
+        self.death_count = 0
+
+        first_world = WormWorld(
+            width=self.width,
+            height=self.height,
+            seed=seed,
+            food_target=self.food_target,
+            spawn_randomly=True,
+        )
+        self.worlds: list[WormWorld] = [first_world]
+        self.worm_ids: list[int] = [1]
         self.selected_index = 0
 
     @property
     def selected_world(self) -> WormWorld:
+        """Currently highlighted worm, retained for compatibility."""
         return self.worlds[self.selected_index]
 
-    def add_worm(self) -> int:
-        """Create a worm with a completely independent plane and food supply."""
+    @property
+    def total_food_eaten(self) -> int:
+        return sum(world.worm.food_eaten for world in self.worlds)
+
+    def _create_world(self) -> tuple[int, WormWorld]:
+        worm_id = self._next_worm_id
+        seed = self._next_seed
+        self._next_worm_id += 1
+        self._next_seed += 1
         world = WormWorld(
             width=self.width,
             height=self.height,
-            seed=self._next_seed,
+            seed=seed,
             food_target=self.food_target,
+            spawn_randomly=True,
         )
-        self._next_seed += 1
+        return worm_id, world
+
+    def add_worm(self) -> int:
+        """Add a worm and its private plane; return the new population slot."""
+        worm_id, world = self._create_world()
         self.worlds.append(world)
+        self.worm_ids.append(worm_id)
         self.selected_index = len(self.worlds) - 1
         return self.selected_index
 
@@ -670,16 +702,21 @@ class WormColony:
         self.selected_index = index
 
     def reset_selected(self) -> None:
-        previous = self.selected_world
-        self.worlds[self.selected_index] = WormWorld(
-            width=previous.width,
-            height=previous.height,
-            seed=self._next_seed,
-            food_target=previous.food_target,
-        )
-        self._next_seed += 1
+        """Manually replace the highlighted worm without counting a death."""
+        worm_id, world = self._create_world()
+        self.worlds[self.selected_index] = world
+        self.worm_ids[self.selected_index] = worm_id
 
     def step(self, steps: int = 1) -> None:
-        """Advance every living world; viewing another worm never pauses it."""
-        for world in self.worlds:
-            world.step(steps)
+        """Advance all worlds in lockstep and respawn any worm that dies."""
+        if steps < 0:
+            raise ValueError("steps cannot be negative.")
+        for _ in range(steps):
+            for index in range(len(self.worlds)):
+                world = self.worlds[index]
+                world.step(1)
+                if not world.worm.alive:
+                    self.death_count += 1
+                    worm_id, replacement = self._create_world()
+                    self.worlds[index] = replacement
+                    self.worm_ids[index] = worm_id
