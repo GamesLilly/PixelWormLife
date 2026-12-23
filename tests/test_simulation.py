@@ -103,16 +103,20 @@ class WormColonyTests(unittest.TestCase):
         colony = WormColony(width=48, height=36, seed=10, food_target=8)
         colony.add_worm()
         first, second = colony.worlds
-        second_food = set(second.food_positions)
+        expected_second = WormWorld(width=48, height=36, seed=11, food_target=8)
 
         colony.step(7)
+        expected_second.step(7)
 
         self.assertEqual(first.tick, 7)
         self.assertEqual(second.tick, 7)
         self.assertIsNot(first.occupancy, second.occupancy)
-        self.assertNotEqual(first.rng.getstate(), second.rng.getstate())
+        self.assertEqual(second.worm.head_index, expected_second.worm.head_index)
+        self.assertEqual(list(second.worm.body.segments_head_to_tail()),
+                         list(expected_second.worm.body.segments_head_to_tail()))
+        self.assertEqual(second.rng.getstate(), expected_second.rng.getstate())
+        self.assertEqual(second.food_positions, expected_second.food_positions)
         self.assertEqual(second.food_count, 8)
-        self.assertEqual(len(second_food), 8)
 
     def test_selecting_and_resetting_world_does_not_replace_other_worlds(self):
         colony = WormColony(width=48, height=36, seed=20, food_target=6)
