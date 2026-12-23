@@ -1,5 +1,5 @@
 """PixelWormLife simulation package."""
 
-from .core import WormWorld
+from .core import WormColony, WormWorld
 
-__all__ = ["WormWorld"]
+__all__ = ["WormColony", "WormWorld"]
