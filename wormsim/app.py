@@ -27,19 +27,32 @@ MAX_ACCUMULATED_TICKS = MAX_STEPS_PER_FRAME * 3
 
 TABLE_X = PANEL_X + 12
 TABLE_WIDTH = PANEL_WIDTH - 24
+TABLE_SCROLLBAR_WIDTH = 7
+TABLE_SCROLLBAR_GAP = 3
+TABLE_CONTENT_WIDTH = TABLE_WIDTH - TABLE_SCROLLBAR_WIDTH - TABLE_SCROLLBAR_GAP
 TABLE_HEADER_Y = WORLD_Y + 102
 TABLE_ROW_Y = TABLE_HEADER_Y + 25
 TABLE_ROW_HEIGHT = 23
 TABLE_VISIBLE_ROWS = 16
+TABLE_HEIGHT = TABLE_ROW_HEIGHT * TABLE_VISIBLE_ROWS
 TABLE_RECT = pygame.Rect(
     TABLE_X,
     TABLE_ROW_Y,
-    TABLE_WIDTH,
-    TABLE_ROW_HEIGHT * TABLE_VISIBLE_ROWS,
+    TABLE_CONTENT_WIDTH,
+    TABLE_HEIGHT,
 )
-_OTHER_COLUMN_WIDTH = (TABLE_WIDTH - 62) // 4
+TABLE_SCROLLBAR_RECT = pygame.Rect(
+    TABLE_X + TABLE_CONTENT_WIDTH + TABLE_SCROLLBAR_GAP,
+    TABLE_ROW_Y,
+    TABLE_SCROLLBAR_WIDTH,
+    TABLE_HEIGHT,
+)
+TABLE_INTERACTION_RECT = pygame.Rect(
+    TABLE_X, TABLE_ROW_Y, TABLE_WIDTH, TABLE_HEIGHT
+)
+_OTHER_COLUMN_WIDTH = (TABLE_CONTENT_WIDTH - 62) // 4
 COLUMN_WIDTHS = (62, _OTHER_COLUMN_WIDTH, _OTHER_COLUMN_WIDTH,
-                 _OTHER_COLUMN_WIDTH, TABLE_WIDTH - 62 - 3 * _OTHER_COLUMN_WIDTH)
+                 _OTHER_COLUMN_WIDTH, TABLE_CONTENT_WIDTH - 62 - 3 * _OTHER_COLUMN_WIDTH)
 COLUMN_TITLES = ("WORM", "LEN", "FOOD", "ENERGY", "AGE")
 
 ADD_BUTTON_RECT = pygame.Rect(PANEL_X, 18, PANEL_WIDTH, 42)
@@ -85,6 +98,45 @@ def _draw_add_button(screen: pygame.Surface, font: pygame.font.Font,
     pygame.draw.rect(screen, COLORS["green"], ADD_BUTTON_RECT, width=1, border_radius=8)
     label = font.render("+  ADD WORM", True, COLORS["text"])
     screen.blit(label, label.get_rect(center=ADD_BUTTON_RECT.center))
+
+
+def _max_table_scroll(total: int) -> int:
+    return max(0, total - TABLE_VISIBLE_ROWS)
+
+
+def _scrollbar_thumb_rect(total: int, scroll: int) -> pygame.Rect:
+    track = TABLE_SCROLLBAR_RECT
+    if total <= TABLE_VISIBLE_ROWS:
+        return track.copy()
+    thumb_height = max(24, track.height * TABLE_VISIBLE_ROWS // total)
+    thumb_height = min(track.height, thumb_height)
+    travel = track.height - thumb_height
+    max_scroll = _max_table_scroll(total)
+    thumb_y = track.y + round(travel * min(max(scroll, 0), max_scroll) / max_scroll)
+    return pygame.Rect(track.x, thumb_y, track.width, thumb_height)
+
+
+def _scroll_from_pointer(pointer_y: int, drag_offset: int, total: int) -> int:
+    if total <= TABLE_VISIBLE_ROWS:
+        return 0
+    thumb = _scrollbar_thumb_rect(total, 0)
+    travel = TABLE_SCROLLBAR_RECT.height - thumb.height
+    if travel <= 0:
+        return 0
+    thumb_y = min(
+        TABLE_SCROLLBAR_RECT.bottom - thumb.height,
+        max(TABLE_SCROLLBAR_RECT.y, pointer_y - drag_offset),
+    )
+    fraction = (thumb_y - TABLE_SCROLLBAR_RECT.y) / travel
+    return round(_max_table_scroll(total) * fraction)
+
+
+def _selected_record_index(colony: WormColony) -> int:
+    selected_id = colony.worm_ids[colony.selected_index]
+    return next(
+        index for index, record in enumerate(colony.records)
+        if int(record["worm_id"]) == selected_id
+    )
 
 
 def _render_all_worlds(
@@ -145,7 +197,7 @@ def _draw_statistics_table(
     _draw_text(screen, small_font, f"SHOWING  {first_row}-{last_row}",
                COLORS["muted"], (TABLE_X, WORLD_Y + 77))
 
-    header_rect = pygame.Rect(TABLE_X, TABLE_HEADER_Y, TABLE_WIDTH, 25)
+    header_rect = pygame.Rect(TABLE_X, TABLE_HEADER_Y, TABLE_CONTENT_WIDTH, 25)
     pygame.draw.rect(screen, COLORS["header"], header_rect)
     pygame.draw.rect(screen, COLORS["grid"], header_rect, width=1)
 
@@ -167,7 +219,7 @@ def _draw_statistics_table(
         worm_id = int(record["worm_id"])
         alive = bool(record["alive"])
         row_y = TABLE_ROW_Y + visible_row * TABLE_ROW_HEIGHT
-        row_rect = pygame.Rect(TABLE_X, row_y, TABLE_WIDTH, TABLE_ROW_HEIGHT)
+        row_rect = pygame.Rect(TABLE_X, row_y, TABLE_CONTENT_WIDTH, TABLE_ROW_HEIGHT)
         if worm_id == selected_id:
             row_color = COLORS["selected"]
         else:
@@ -196,7 +248,7 @@ def _draw_statistics_table(
 
         pygame.draw.line(screen, COLORS["grid"],
                          (TABLE_X, row_y + TABLE_ROW_HEIGHT - 1),
-                         (TABLE_X + TABLE_WIDTH, row_y + TABLE_ROW_HEIGHT - 1), 1)
+                         (TABLE_X + TABLE_CONTENT_WIDTH, row_y + TABLE_ROW_HEIGHT - 1), 1)
 
     screen.set_clip(old_clip)
 
@@ -208,8 +260,16 @@ def _draw_statistics_table(
                          (x, TABLE_RECT.bottom), 1)
     pygame.draw.rect(screen, COLORS["grid"], TABLE_RECT, width=1)
 
+    # Visible proportional scrollbar; the thumb can be dragged or the track
+    # can be clicked to jump to a position in the history.
+    pygame.draw.rect(screen, COLORS["row_a"], TABLE_SCROLLBAR_RECT, border_radius=4)
+    pygame.draw.rect(screen, COLORS["grid"], TABLE_SCROLLBAR_RECT, width=1, border_radius=4)
+    thumb_rect = _scrollbar_thumb_rect(total, scroll)
+    thumb_color = COLORS["green"] if total > TABLE_VISIBLE_ROWS else COLORS["muted"]
+    pygame.draw.rect(screen, thumb_color, thumb_rect, border_radius=4)
+
     if total > TABLE_VISIBLE_ROWS:
-        _draw_text(screen, small_font, "MOUSE WHEEL  ·  SCROLL TABLE",
+        _draw_text(screen, small_font, "WHEEL  ·  DRAG BAR TO SCROLL",
                    COLORS["muted"], (TABLE_X, TABLE_RECT.bottom + 5))
 
 
@@ -221,9 +281,9 @@ def _draw_footer(
     heading_font: pygame.font.Font,
     small_font: pygame.font.Font,
 ) -> None:
-    top = TABLE_RECT.bottom + (30 if len(colony.worlds) > TABLE_VISIBLE_ROWS else 16)
+    top = TABLE_RECT.bottom + (30 if len(colony.records) > TABLE_VISIBLE_ROWS else 16)
     pygame.draw.line(screen, COLORS["border"], (TABLE_X, top),
-                     (TABLE_X + TABLE_WIDTH, top), 1)
+                     (TABLE_X + TABLE_CONTENT_WIDTH, top), 1)
     _draw_text(screen, heading_font, "SIMULATION", COLORS["text"], (TABLE_X, top + 12))
     state = "PAUSED" if paused else "RUNNING"
     state_color = COLORS["muted"] if paused else COLORS["green"]
@@ -255,6 +315,7 @@ def main() -> None:
     speed_index = 0
     accumulator = 0.0
     table_scroll = 0
+    scroll_drag_offset: int | None = None
     running = True
 
     while running:
@@ -266,7 +327,16 @@ def main() -> None:
                 if event.button == 1:
                     if ADD_BUTTON_RECT.collidepoint(event.pos):
                         colony.add_worm()
-                        table_scroll = max(0, len(colony.records) - TABLE_VISIBLE_ROWS)
+                        table_scroll = _max_table_scroll(len(colony.records))
+                    elif TABLE_SCROLLBAR_RECT.collidepoint(event.pos):
+                        thumb = _scrollbar_thumb_rect(len(colony.records), table_scroll)
+                        if thumb.collidepoint(event.pos):
+                            scroll_drag_offset = event.pos[1] - thumb.y
+                        else:
+                            scroll_drag_offset = thumb.height // 2
+                            table_scroll = _scroll_from_pointer(
+                                event.pos[1], scroll_drag_offset, len(colony.records)
+                            )
                     elif TABLE_RECT.collidepoint(event.pos):
                         row = (event.pos[1] - TABLE_ROW_Y) // TABLE_ROW_HEIGHT
                         selected = table_scroll + row
@@ -274,20 +344,26 @@ def main() -> None:
                             selected_record = colony.records[selected]
                             if bool(selected_record["alive"]):
                                 colony.select(colony.worm_ids.index(int(selected_record["worm_id"])))
-                elif event.button == 4 and TABLE_RECT.collidepoint(event.pos):
+                elif event.button == 4 and TABLE_INTERACTION_RECT.collidepoint(event.pos):
                     table_scroll = max(0, table_scroll - 1)
-                elif event.button == 5 and TABLE_RECT.collidepoint(event.pos):
+                elif event.button == 5 and TABLE_INTERACTION_RECT.collidepoint(event.pos):
                     table_scroll = min(
-                        max(0, len(colony.worlds) - TABLE_VISIBLE_ROWS),
+                        _max_table_scroll(len(colony.records)),
                         table_scroll + 1,
                     )
+            elif event.type == pygame.MOUSEBUTTONUP and event.button == 1:
+                scroll_drag_offset = None
+            elif event.type == pygame.MOUSEMOTION and scroll_drag_offset is not None:
+                table_scroll = _scroll_from_pointer(
+                    event.pos[1], scroll_drag_offset, len(colony.records)
+                )
             elif event.type == pygame.MOUSEWHEEL:
                 mouse_position = getattr(event, "pos", pygame.mouse.get_pos())
-                if TABLE_RECT.collidepoint(mouse_position):
+                if TABLE_INTERACTION_RECT.collidepoint(mouse_position):
                     table_scroll = max(
                         0,
                         min(
-                            max(0, len(colony.worlds) - TABLE_VISIBLE_ROWS),
+                            _max_table_scroll(len(colony.records)),
                             table_scroll - event.y,
                         ),
                     )
@@ -298,6 +374,7 @@ def main() -> None:
                     paused = not paused
                 elif event.key == pygame.K_r:
                     colony.reset_selected()
+                    table_scroll = _max_table_scroll(len(colony.records))
                 elif event.key in (pygame.K_PLUS, pygame.K_EQUALS, pygame.K_KP_PLUS):
                     speed_index = min(speed_index + 1, len(SPEED_LEVELS) - 1)
                 elif event.key in (pygame.K_MINUS, pygame.K_KP_MINUS):
@@ -305,8 +382,8 @@ def main() -> None:
                 elif event.key == pygame.K_TAB:
                     colony.select((colony.selected_index + 1) % len(colony.worlds))
                     table_scroll = min(
-                        max(0, len(colony.worlds) - TABLE_VISIBLE_ROWS),
-                        max(0, colony.selected_index - TABLE_VISIBLE_ROWS + 1),
+                        _max_table_scroll(len(colony.records)),
+                        max(0, _selected_record_index(colony) - TABLE_VISIBLE_ROWS + 1),
                     )
 
         speed = SPEED_LEVELS[speed_index]
