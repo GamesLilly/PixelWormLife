@@ -101,7 +101,7 @@ def _draw_hud(screen: pygame.Surface, world: WormWorld, paused: bool,
         _draw_text(screen, small_font, label, COLORS["muted"], (PANEL_X + 16, y))
         value_surface = body_font.render(value, True, COLORS["text"])
         screen.blit(value_surface, (PANEL_X + PANEL_WIDTH - 16 - value_surface.get_width(), y + 18))
-        y += 62
+        y += 48
 
     y += 2
     pygame.draw.line(screen, COLORS["border"], (PANEL_X + 16, y),
@@ -118,7 +118,7 @@ def _draw_hud(screen: pygame.Surface, world: WormWorld, paused: bool,
     for key, description in controls:
         _draw_text(screen, small_font, key, COLORS["green"], (PANEL_X + 16, y))
         _draw_text(screen, small_font, description, COLORS["muted"], (PANEL_X + 82, y))
-        y += 31
+        y += 26
 
     y += 12
     pygame.draw.line(screen, COLORS["border"], (PANEL_X + 16, y),
