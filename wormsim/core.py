@@ -88,7 +88,9 @@ class CircularBody:
 
 
 class Worm:
-    """Autonomous worm whose position and movement are strictly integer-based."""
+    """Autonomous worm with time-aware A* path planning and escape checks."""
+
+    MAX_FOOD_ROUTE_ATTEMPTS = 16
 
     def __init__(self, tail_to_head: list[int]) -> None:
         self.body = CircularBody(tail_to_head)
@@ -98,19 +100,26 @@ class Worm:
         self.food_eaten = 0
         self.last_target_index: int | None = None
 
-        # Reused BFS work buffers avoid allocating a new grid for every search.
-        area = max(tail_to_head) + 1
-        self._visited: list[int] = [0] * area
-        self._parent: list[int] = [-1] * area
-        self._queue: list[int] = [0] * area
+        # Reused A* arrays. Search tokens avoid clearing the complete arrays
+        # before every search; only cells visited in the current search change.
+        buffer_size = max(tail_to_head) + 1
+        self._search_seen: list[int] = [0] * buffer_size
+        self._search_parent: list[int] = [-1] * buffer_size
+        self._search_cost: list[int] = [0] * buffer_size
         self._search_token = 0
 
+        # Cached route; cursor advancement is O(1).
+        self._planned_path: list[int] = []
+        self._path_cursor = 0
+        self._planned_target: int | None = None
+        self._planned_mode: str | None = None
+
     def prepare_world_buffers(self, area: int) -> None:
-        if len(self._visited) == area:
+        if len(self._search_seen) == area:
             return
-        self._visited = [0] * area
-        self._parent = [-1] * area
-        self._queue = [0] * area
+        self._search_seen = [0] * area
+        self._search_parent = [-1] * area
+        self._search_cost = [0] * area
         self._search_token = 0
 
     @property
@@ -125,25 +134,343 @@ class Worm:
         index = self.head_index
         return index % width, index // width
 
-    def _choose_safe_random_step(self, world: "WormWorld") -> int:
+    def _body_tail_to_head(self) -> list[int]:
+        return [
+            self.body.segment_from_head(offset)
+            for offset in range(self.body.length - 1, -1, -1)
+        ]
+
+    @staticmethod
+    def _release_steps(body_tail_to_head: list[int], growth_pending: int) -> dict[int, int]:
+        """Tick when each current body cell becomes empty."""
+        return {
+            index: growth_pending + offset + 1
+            for offset, index in enumerate(body_tail_to_head)
+        }
+
+    def _astar_path(
+        self,
+        world: "WormWorld",
+        start: int,
+        goals: set[int],
+        body_tail_to_head: list[int],
+        growth_pending: int,
+    ) -> tuple[list[int], int] | None:
+        """Find a shortest cardinal path with time-aware body collision checks.
+
+        A body segment can be entered only on or after the tick when it is
+        predicted to leave that cell. The path excludes start and includes goal.
+        """
+        if not goals:
+            return None
+
+        from heapq import heappop, heappush
+        from itertools import count
+
+        self.prepare_world_buffers(world.area)
+        self._search_token += 1
+        if self._search_token >= 2_000_000_000:
+            self._search_seen[:] = [0] * world.area
+            self._search_token = 1
+        token = self._search_token
+
+        release_at = self._release_steps(body_tail_to_head, growth_pending)
+        goal_coordinates = [(goal % world.width, goal // world.width) for goal in goals]
         width = world.width
-        x, y = self.head_xy(width)
+        height = world.height
+
+        def heuristic(index: int) -> int:
+            x = index % width
+            y = index // width
+            return min(abs(x - gx) + abs(y - gy) for gx, gy in goal_coordinates)
+
+        seen = self._search_seen
+        parent = self._search_parent
+        cost = self._search_cost
+        serial = count()
+        start_h = heuristic(start)
+        open_heap: list[tuple[int, int, int, int, int]] = [
+            (start_h, start_h, 0, next(serial), start)
+        ]
+        seen[start] = token
+        parent[start] = start
+        cost[start] = 0
+        found: int | None = None
+
+        while open_heap:
+            _, _, current_cost, _, current = heappop(open_heap)
+            if seen[current] != token or current_cost != cost[current]:
+                continue
+            if current in goals:
+                found = current
+                break
+
+            x = current % width
+            y = current // width
+            neighbors = (
+                current - width if y > 0 else -1,
+                current + 1 if x + 1 < width else -1,
+                current + width if y + 1 < height else -1,
+                current - 1 if x > 0 else -1,
+            )
+            next_cost = current_cost + 1
+
+            for neighbor in neighbors:
+                if neighbor < 0:
+                    continue
+                release_tick = release_at.get(neighbor, 0)
+                if release_tick and next_cost < release_tick:
+                    continue
+                if seen[neighbor] == token and next_cost >= cost[neighbor]:
+                    continue
+
+                seen[neighbor] = token
+                parent[neighbor] = current
+                cost[neighbor] = next_cost
+                h = heuristic(neighbor)
+                heappush(
+                    open_heap,
+                    (next_cost + h, h, next_cost, next(serial), neighbor),
+                )
+
+        if found is None:
+            return None
+
+        path: list[int] = []
+        cursor = found
+        while cursor != start:
+            path.append(cursor)
+            cursor = parent[cursor]
+            if cursor < 0:
+                return None
+        path.reverse()
+        return path, found
+
+    def _clear_plan(self) -> None:
+        self._planned_path = []
+        self._path_cursor = 0
+        self._planned_target = None
+        self._planned_mode = None
+        self.last_target_index = None
+
+    def _is_legal_next(self, world: "WormWorld", candidate: int) -> bool:
+        head_x, head_y = self.head_xy(world.width)
+        x = candidate % world.width
+        y = candidate // world.width
+        if abs(head_x - x) + abs(head_y - y) != 1:
+            return False
+        if not world.occupancy[candidate]:
+            return True
+        return self.growth_pending == 0 and candidate == self.body.tail_index
+
+    def _simulate_path(
+        self,
+        path: list[int],
+        food_target: int,
+    ) -> tuple[list[int], int] | None:
+        """Predict the complete body and pending growth after a candidate route."""
+        body = self._body_tail_to_head()
+        growth = self.growth_pending
+
+        for destination in path:
+            growing = growth > 0
+            if destination in body and (growing or destination != body[0]):
+                return None
+            if growing:
+                growth -= 1
+            else:
+                body.pop(0)
+            body.append(destination)
+            if destination == food_target:
+                growth += GROWTH_PER_FOOD
+
+        if len(body) != len(set(body)):
+            return None
+        return body, growth
+
+    def _has_tail_escape(
+        self,
+        world: "WormWorld",
+        body_tail_to_head: list[int],
+        growth_pending: int,
+    ) -> bool:
+        """Require a time-feasible path from the post-food head to its tail."""
+        if len(body_tail_to_head) <= 1:
+            return True
+        escape = self._astar_path(
+            world,
+            body_tail_to_head[-1],
+            {body_tail_to_head[0]},
+            body_tail_to_head,
+            growth_pending,
+        )
+        return escape is not None
+
+    def _food_route_is_safe(
+        self,
+        world: "WormWorld",
+        path: list[int],
+        food_target: int,
+    ) -> bool:
+        simulated = self._simulate_path(path, food_target)
+        if simulated is None:
+            return False
+        body_after_food, growth_after_food = simulated
+        return self._has_tail_escape(world, body_after_food, growth_after_food)
+
+    def _set_plan(self, path: list[int], target: int, mode: str) -> None:
+        self._planned_path = path
+        self._path_cursor = 0
+        self._planned_target = target
+        self._planned_mode = mode
+        self.last_target_index = target if mode == "food" else None
+
+    def _plan_food_route(self, world: "WormWorld") -> bool:
+        remaining_food = set(world.food_positions)
+        body = self._body_tail_to_head()
+        attempts = min(len(remaining_food), self.MAX_FOOD_ROUTE_ATTEMPTS)
+
+        for _ in range(attempts):
+            result = self._astar_path(
+                world,
+                self.head_index,
+                remaining_food,
+                body,
+                self.growth_pending,
+            )
+            if result is None:
+                break
+            path, target = result
+            remaining_food.discard(target)
+            if not path or not self._is_legal_next(world, path[0]):
+                continue
+            if self._food_route_is_safe(world, path, target):
+                self._set_plan(path, target, "food")
+                return True
+        return False
+
+    def _plan_tail_route(self, world: "WormWorld") -> bool:
         tail = self.body.tail_index
-        can_vacate_tail = self.growth_pending == 0
-        options: list[int] = []
+        result = self._astar_path(
+            world,
+            self.head_index,
+            {tail},
+            self._body_tail_to_head(),
+            self.growth_pending,
+        )
+        if result is None:
+            return False
+        path, target = result
+        if not path or not self._is_legal_next(world, path[0]):
+            return False
+        self._set_plan(path, target, "tail")
+        return True
+
+    def _reachable_space(
+        self,
+        world: "WormWorld",
+        start: int,
+        body_tail_to_head: list[int],
+    ) -> int:
+        """Count empty cells connected to a candidate head position."""
+        blocked = bytearray(world.area)
+        for index in body_tail_to_head:
+            blocked[index] = 1
+        seen = bytearray(world.area)
+        queue = [start]
+        seen[start] = 1
+        reached = 1
+        read = 0
+        width = world.width
+        height = world.height
+
+        while read < len(queue):
+            current = queue[read]
+            read += 1
+            x = current % width
+            y = current // width
+            neighbors = (
+                current - width if y > 0 else -1,
+                current + 1 if x + 1 < width else -1,
+                current + width if y + 1 < height else -1,
+                current - 1 if x > 0 else -1,
+            )
+            for neighbor in neighbors:
+                if neighbor < 0 or blocked[neighbor] or seen[neighbor]:
+                    continue
+                seen[neighbor] = 1
+                queue.append(neighbor)
+                reached += 1
+        return reached
+
+    def _best_survival_step(self, world: "WormWorld") -> int | None:
+        """Choose a legal move leaving the largest connected free area."""
+        head_x, head_y = self.head_xy(world.width)
+        tail = self.body.tail_index
+        body = self._body_tail_to_head()
+        choices: list[tuple[tuple[int, int], int]] = []
+
         for dx, dy in DIRECTIONS:
-            nx = x + dx
-            ny = y + dy
-            if nx < 0 or ny < 0 or nx >= width or ny >= world.height:
+            x = head_x + dx
+            y = head_y + dy
+            if x < 0 or y < 0 or x >= world.width or y >= world.height:
                 continue
-            candidate = ny * width + nx
-            if world.occupancy[candidate] and not (can_vacate_tail and candidate == tail):
+            candidate = y * world.width + x
+            if world.occupancy[candidate] and not (
+                candidate == tail and self.growth_pending == 0
+            ):
                 continue
-            options.append(candidate)
-        if not options:
+
+            next_body = body.copy()
+            if self.growth_pending == 0:
+                next_body.pop(0)
+            next_body.append(candidate)
+            free_area = self._reachable_space(world, candidate, next_body)
+            if world.food_positions:
+                food_distance = min(
+                    abs(x - food % world.width) + abs(y - food // world.width)
+                    for food in world.food_positions
+                )
+            else:
+                food_distance = world.area
+            choices.append(((free_area, -food_distance), candidate))
+
+        if not choices:
+            return None
+        best_score = max(score for score, _ in choices)
+        best = [candidate for score, candidate in choices if score == best_score]
+        return world.rng.choice(best)
+
+    def _find_next_step(self, world: "WormWorld") -> tuple[int, int | None]:
+        """Follow a cached safe route, then plan food, tail, or open-space escape."""
+        if self._planned_path and self._path_cursor < len(self._planned_path):
+            target_still_valid = (
+                self._planned_mode != "food"
+                or (
+                    self._planned_target is not None
+                    and world.food_map[self._planned_target]
+                )
+            )
+            candidate = self._planned_path[self._path_cursor]
+            if target_still_valid and self._is_legal_next(world, candidate):
+                return candidate, (
+                    self._planned_target if self._planned_mode == "food" else None
+                )
+            self._clear_plan()
+
+        if world.food_positions and self._plan_food_route(world):
+            return self._planned_path[0], self._planned_target
+
+        self._clear_plan()
+        if self._plan_tail_route(world):
+            return self._planned_path[0], None
+
+        self._clear_plan()
+        fallback = self._best_survival_step(world)
+        if fallback is None:
             self.alive = False
-            return self.head_index
-        return world.rng.choice(options)
+            return self.head_index, None
+        return fallback, None
 
     def step(self, world: "WormWorld") -> None:
         if not self.alive:
@@ -152,20 +479,27 @@ class Worm:
             self.alive = False
             return
 
-        next_index, target_index = self._find_next_step(world)
-        self.last_target_index = target_index
+        next_index, _ = self._find_next_step(world)
         if not self.alive:
             return
 
+        following_cached_plan = (
+            self._path_cursor < len(self._planned_path)
+            and self._planned_path[self._path_cursor] == next_index
+        )
         tail_index = self.body.tail_index
         growing_this_step = self.growth_pending > 0
+
         if world.occupancy[next_index] and not (
             not growing_this_step and next_index == tail_index
         ):
-            # A stale or blocked route must never force the worm through itself.
-            next_index = self._choose_safe_random_step(world)
-            if not self.alive:
+            self._clear_plan()
+            fallback = self._best_survival_step(world)
+            if fallback is None:
+                self.alive = False
                 return
+            next_index = fallback
+            following_cached_plan = False
             growing_this_step = self.growth_pending > 0
             tail_index = self.body.tail_index
 
@@ -182,94 +516,18 @@ class Worm:
             world.food_map[next_index] = 0
             world.food_positions.remove(next_index)
             self.food_eaten += 1
-            self.last_target_index = None
             self.growth_pending += GROWTH_PER_FOOD
             self.energy = min(MAX_ENERGY, self.energy + ENERGY_PER_FOOD)
+            self._clear_plan()
+        elif following_cached_plan:
+            self._path_cursor += 1
+            if self._path_cursor >= len(self._planned_path):
+                self._clear_plan()
+        else:
+            self._clear_plan()
 
         if self.energy <= 0:
             self.alive = False
-
-    def _find_next_step(self, world: "WormWorld") -> tuple[int, int | None]:
-        """Follow the current food target directly, using BFS when obstructed."""
-        target = self.last_target_index
-        if target is not None and world.food_map[target]:
-            head_x, head_y = self.head_xy(world.width)
-            target_x = target % world.width
-            target_y = target // world.width
-            tail = self.body.tail_index
-            tail_passable = self.growth_pending == 0
-            direct_candidates: list[int] = []
-            if target_x != head_x:
-                direct_candidates.append(head_y * world.width + head_x + (1 if target_x > head_x else -1))
-            if target_y != head_y:
-                direct_candidates.append((head_y + (1 if target_y > head_y else -1)) * world.width + head_x)
-            for candidate in direct_candidates:
-                if not world.occupancy[candidate] or (tail_passable and candidate == tail):
-                    return candidate, target
-
-        # Search buffers are reused between runs; the token makes clearing the
-        # whole visited array unnecessary for every food search.
-        self.prepare_world_buffers(world.area)
-        self._search_token += 1
-        if self._search_token >= 2_000_000_000:
-            self._visited[:] = [0] * world.area
-            self._search_token = 1
-        token = self._search_token
-        start = self.head_index
-        tail = self.body.tail_index
-        tail_passable = self.growth_pending == 0
-        width = world.width
-        height = world.height
-
-        queue = self._queue
-        visited = self._visited
-        parent = self._parent
-        queue[0] = start
-        read = 0
-        write = 1
-        visited[start] = token
-        parent[start] = start
-        found: int | None = None
-
-        while read < write and found is None:
-            current = queue[read]
-            read += 1
-            cx = current % width
-            cy = current // width
-            neighbors: list[int] = []
-            if cy > 0:
-                neighbors.append(current - width)
-            if cx + 1 < width:
-                neighbors.append(current + 1)
-            if cy + 1 < height:
-                neighbors.append(current + width)
-            if cx > 0:
-                neighbors.append(current - 1)
-
-            for neighbor in neighbors:
-                if visited[neighbor] == token:
-                    continue
-                if world.food_map[neighbor]:
-                    parent[neighbor] = current
-                    found = neighbor
-                    break
-                if world.occupancy[neighbor] and not (tail_passable and neighbor == tail):
-                    visited[neighbor] = token
-                    continue
-                visited[neighbor] = token
-                parent[neighbor] = current
-                queue[write] = neighbor
-                write += 1
-
-        if found is not None:
-            first = found
-            while parent[first] != start:
-                first = parent[first]
-            return first, found
-
-        self.last_target_index = None
-        return self._choose_safe_random_step(world), None
-
 
 class WormWorld:
     """One fully independent 2D plane containing one worm and its own food."""

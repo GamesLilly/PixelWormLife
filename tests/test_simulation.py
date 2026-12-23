@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 
 from wormsim.core import CircularBody, WormColony, WormWorld
 
@@ -71,6 +72,73 @@ class WormWorldTests(unittest.TestCase):
         self.assertEqual(len(body_cells), len(set(body_cells)))
         self.assertEqual(sum(world.occupancy), len(body_cells))
         self.assertTrue(all(0 <= index < world.area for index in body_cells))
+
+    def test_astar_path_respects_predicted_tail_release(self):
+        world = WormWorld(width=48, height=36, seed=31, food_target=0)
+        worm = world.worm
+        body = worm._body_tail_to_head()
+        tail = body[0]
+
+        result = worm._astar_path(world, worm.head_index, {tail}, body, 0)
+
+        self.assertIsNotNone(result)
+        path, target = result
+        self.assertEqual(target, tail)
+        self.assertTrue(path)
+        self.assertEqual(
+            abs(path[0] % world.width - worm.head_index % world.width)
+            + abs(path[0] // world.width - worm.head_index // world.width),
+            1,
+        )
+        release_at = worm._release_steps(body, 0)
+        for tick, cell in enumerate(path, start=1):
+            self.assertTrue(cell not in release_at or tick >= release_at[cell])
+
+    def test_food_route_is_cached_and_followed_one_cell_per_tick(self):
+        world = WormWorld(width=48, height=36, seed=32, food_target=0)
+        worm = world.worm
+        head_x, head_y = worm.head_xy(world.width)
+        target = (head_y - 7) * world.width + head_x
+        world.food_map[target] = 1
+        world.food_positions.add(target)
+
+        _, selected_food = worm._find_next_step(world)
+        self.assertEqual(selected_food, target)
+        self.assertTrue(worm._planned_path)
+        self.assertEqual(worm._planned_path[-1], target)
+        expected_next = worm._planned_path[1]
+
+        world.step()
+        self.assertEqual(worm._path_cursor, 1)
+        with patch.object(worm, "_astar_path", side_effect=AssertionError("cached route was replanned")):
+            world.step()
+
+        self.assertEqual(worm.head_index, expected_next)
+        self.assertEqual(worm._path_cursor, 2)
+
+    def test_when_food_is_absent_worm_plans_a_route_to_its_tail(self):
+        world = WormWorld(width=48, height=36, seed=33, food_target=0)
+        worm = world.worm
+
+        next_step, target = worm._find_next_step(world)
+
+        self.assertTrue(worm.alive)
+        self.assertIsNone(target)
+        self.assertEqual(worm._planned_mode, "tail")
+        self.assertEqual(next_step, worm._planned_path[0])
+        self.assertTrue(worm._planned_path)
+
+    def test_no_legal_neighbor_ends_the_worm(self):
+        world = WormWorld(width=48, height=36, seed=34, food_target=0)
+        worm = world.worm
+        worm.growth_pending = 4
+        x, y = worm.head_xy(world.width)
+        for dx, dy in ((0, -1), (1, 0), (0, 1), (-1, 0)):
+            world.occupancy[(y + dy) * world.width + x + dx] = 1
+
+        world.step()
+
+        self.assertFalse(worm.alive)
 
     def test_food_count_is_refilled_after_consumption(self):
         world = WormWorld(width=48, height=36, seed=9, food_target=10)
