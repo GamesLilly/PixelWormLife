@@ -137,7 +137,7 @@ def _draw_hud(screen: pygame.Surface, colony, paused: bool, speed: int,
                     f"WORLD {colony.selected_index + 1:02d}", heading_font)
     _draw_worm_list(screen, colony, scroll, small_font)
 
-    status_y = WORLD_Y + 164
+    status_y = WORLD_Y + 180
     status = "PAUSED" if paused else ("ALIVE" if worm.alive else "LIFE ENDED")
     status_color = COLORS["muted"] if paused else (
         COLORS["green"] if worm.alive else COLORS["red"]
@@ -147,7 +147,7 @@ def _draw_hud(screen: pygame.Surface, colony, paused: bool, speed: int,
     _draw_text(screen, heading_font, status, status_color,
                (PANEL_X + 84, status_y - 4))
 
-    stats_y = WORLD_Y + 197
+    stats_y = WORLD_Y + 213
     stats = (
         ("BODY LENGTH", f"{worm.length:,} px"),
         ("ENERGY", f"{worm.energy:,}"),
@@ -164,7 +164,7 @@ def _draw_hud(screen: pygame.Surface, colony, paused: bool, speed: int,
                     (PANEL_X + PANEL_WIDTH - 16 - value_surface.get_width(), stats_y + 14))
         stats_y += 34
 
-    divider_y = WORLD_Y + 413
+    divider_y = WORLD_Y + 429
     pygame.draw.line(screen, COLORS["border"], (PANEL_X + 16, divider_y),
                      (PANEL_X + PANEL_WIDTH - 16, divider_y), 1)
     controls_y = divider_y + 12
