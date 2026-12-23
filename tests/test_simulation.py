@@ -31,13 +31,16 @@ class DeadLayerTests(unittest.TestCase):
             (*_body_segment_color(_worm_color(first_id), 1), 190),
         )
 
+        previous_tail = layer.get_at((6, 10))
         second_id = 18
         _bake_death_events(layer, ((second_id, (first_head,)),))
         self.assertEqual(
             layer.get_at((7, 10)),
             (*_body_segment_color(_worm_color(second_id), 0), 190),
         )
-        self.assertEqual(layer.get_at((6, 10)).a, 190)
+        faded_tail = layer.get_at((6, 10))
+        self.assertLess(sum(faded_tail[:3]), sum(previous_tail[:3]))
+        self.assertEqual(faded_tail.a, previous_tail.a)
 
 
 class CircularBodyTests(unittest.TestCase):

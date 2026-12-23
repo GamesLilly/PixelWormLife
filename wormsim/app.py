@@ -25,6 +25,7 @@ SPEED_LEVELS = (1, 2, 4, 8, 16, 32, 64, 128)
 # 128x requests 38.4 ticks per frame at the 60 FPS target; 48 leaves modest headroom.
 MAX_STEPS_PER_FRAME = 48
 MAX_ACCUMULATED_TICKS = MAX_STEPS_PER_FRAME * 3
+DEATH_LAYER_DARKEN_PERCENT = 10
 
 TABLE_X = PANEL_X + 12
 TABLE_WIDTH = PANEL_WIDTH - 24
@@ -193,7 +194,16 @@ def _bake_death_events(
     events: tuple[tuple[int, tuple[int, ...]], ...],
 ) -> None:
     """Merge newly deceased bodies into one persistent transparent image."""
+    darkening_multiplier = round(
+        (100 - DEATH_LAYER_DARKEN_PERCENT) * 255 / 100
+    )
     for worm_id, body_head_to_tail in events:
+        # Fade the accumulated trails before merging this newly deceased worm.
+        # BLEND_RGB_MULT preserves each pixel's alpha channel.
+        dead_layer.fill(
+            (darkening_multiplier,) * 3,
+            special_flags=pygame.BLEND_RGB_MULT,
+        )
         color = _worm_color(worm_id)
         for offset in range(len(body_head_to_tail) - 1, -1, -1):
             index = body_head_to_tail[offset]
