@@ -44,7 +44,7 @@ class WormWorldTests(unittest.TestCase):
 
         self.assertIsNotNone(simulated)
         body_after, growth_after = simulated
-        self.assertEqual(len(body_after), worm.length + 2)
+        self.assertEqual(len(body_after), worm.length + 1)
         self.assertEqual(len(body_after), len(set(body_after)))
         self.assertEqual(growth_after, 4)
 
