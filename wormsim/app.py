@@ -22,6 +22,8 @@ WINDOW_WIDTH = PANEL_X + PANEL_WIDTH + 20
 WINDOW_HEIGHT = WORLD_Y + WORLD_PIXEL_HEIGHT + 28
 BASE_TICKS_PER_SECOND = 18
 SPEED_LEVELS = (1, 2, 4, 8, 16)
+MAX_STEPS_PER_FRAME = 8
+MAX_ACCUMULATED_TICKS = MAX_STEPS_PER_FRAME * 3
 
 TABLE_X = PANEL_X + 12
 TABLE_WIDTH = PANEL_WIDTH - 24
@@ -309,8 +311,13 @@ def main() -> None:
 
         speed = SPEED_LEVELS[speed_index]
         if not paused:
-            accumulator += delta_seconds * BASE_TICKS_PER_SECOND * speed
-            steps = min(int(accumulator), 240)
+            # Limit catch-up work so a slow simulation cannot monopolize the
+            # render loop and make the window appear frozen.
+            accumulator = min(
+                accumulator + delta_seconds * BASE_TICKS_PER_SECOND * speed,
+                MAX_ACCUMULATED_TICKS,
+            )
+            steps = min(int(accumulator), MAX_STEPS_PER_FRAME)
             if steps:
                 colony.step(steps)
                 accumulator -= steps
