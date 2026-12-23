@@ -200,7 +200,7 @@ def _bake_death_events(
             point = (index % WORLD_WIDTH, index // WORLD_WIDTH)
             segment_color = _body_segment_color(color, offset)
             # One RGBA pixel per grid cell; later deaths replace overlapping pixels.
-            dead_layer.set_at((*point, *segment_color, 190))
+            dead_layer.set_at(point, (*segment_color, 190))
 
 
 def _render_all_worlds(

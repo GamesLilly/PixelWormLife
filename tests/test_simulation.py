@@ -1,6 +1,9 @@
 import unittest
 from unittest.mock import patch
 
+import pygame
+
+from wormsim.app import WORLD_HEIGHT, WORLD_WIDTH, _bake_death_events, _body_segment_color, _worm_color
 from wormsim.core import (
     DEFAULT_FOOD_TARGET,
     DEFAULT_INITIAL_POPULATION,
@@ -8,6 +11,33 @@ from wormsim.core import (
     WormColony,
     WormWorld,
 )
+
+
+class DeadLayerTests(unittest.TestCase):
+    def test_death_events_are_baked_into_one_rgba_surface(self):
+        layer = pygame.Surface((WORLD_WIDTH, WORLD_HEIGHT), pygame.SRCALPHA, 32)
+        first_id = 17
+        first_head = WORLD_WIDTH * 10 + 7
+        first_tail = WORLD_WIDTH * 10 + 6
+
+        _bake_death_events(layer, ((first_id, (first_head, first_tail)),))
+
+        self.assertEqual(
+            layer.get_at((7, 10)),
+            (*_body_segment_color(_worm_color(first_id), 0), 190),
+        )
+        self.assertEqual(
+            layer.get_at((6, 10)),
+            (*_body_segment_color(_worm_color(first_id), 1), 190),
+        )
+
+        second_id = 18
+        _bake_death_events(layer, ((second_id, (first_head,)),))
+        self.assertEqual(
+            layer.get_at((7, 10)),
+            (*_body_segment_color(_worm_color(second_id), 0), 190),
+        )
+        self.assertEqual(layer.get_at((6, 10)).a, 190)
 
 
 class CircularBodyTests(unittest.TestCase):
