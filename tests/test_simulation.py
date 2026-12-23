@@ -1,0 +1,87 @@
+import unittest
+
+from wormsim.core import CircularBody, WormWorld
+
+
+class CircularBodyTests(unittest.TestCase):
+    def test_ring_buffer_overwrites_tail_without_shifting_segments(self):
+        body = CircularBody([10, 11, 12], initial_capacity=4)
+        body.push_head(13, grow=True)
+        self.assertEqual(list(body.segments_head_to_tail()), [13, 12, 11, 10])
+        body.push_head(14, grow=False)
+        self.assertEqual(list(body.segments_head_to_tail()), [14, 13, 12, 11])
+        self.assertEqual(body.length, 4)
+
+    def test_ring_buffer_expands_only_when_growth_exceeds_capacity(self):
+        body = CircularBody([1, 2, 3], initial_capacity=4)
+        old_capacity = body.capacity
+        body.push_head(4, grow=True)
+        self.assertEqual(body.capacity, old_capacity)
+        body.push_head(5, grow=True)
+        self.assertGreater(body.capacity, old_capacity)
+        self.assertEqual(list(body.segments_head_to_tail()), [5, 4, 3, 2, 1])
+
+
+class WormWorldTests(unittest.TestCase):
+    def test_each_move_is_exactly_one_integer_cardinal_cell(self):
+        world = WormWorld(width=48, height=36, seed=4, food_target=0)
+        old_x, old_y = world.worm.head_xy(world.width)
+        world.step()
+        new_x, new_y = world.worm.head_xy(world.width)
+        self.assertIsInstance(new_x, int)
+        self.assertIsInstance(new_y, int)
+        self.assertEqual(abs(new_x - old_x) + abs(new_y - old_y), 1)
+
+    def test_food_consumption_schedules_growth(self):
+        world = WormWorld(width=48, height=36, seed=7, food_target=0)
+        worm = world.worm
+        food_index = worm.head_index + 1
+        world.food_map[food_index] = 1
+        world.food_positions.add(food_index)
+
+        world.step()
+        self.assertEqual(worm.food_eaten, 1)
+        self.assertEqual(worm.growth_pending, 5)
+        self.assertEqual(worm.length, 9)
+
+        world.step(5)
+        self.assertEqual(worm.growth_pending, 0)
+        self.assertEqual(worm.length, 14)
+
+    def test_worlds_have_independent_food_randomness_and_occupancy(self):
+        first = WormWorld(width=48, height=36, seed=100, food_target=12)
+        second = WormWorld(width=48, height=36, seed=200, food_target=12)
+        second_food_before = set(second.food_positions)
+        second_body_before = list(second.worm.body.segments_head_to_tail())
+        second_tick_before = second.tick
+
+        first.step(20)
+
+        self.assertIsNot(first.occupancy, second.occupancy)
+        self.assertIsNot(first.food_map, second.food_map)
+        self.assertIsNot(first.rng, second.rng)
+        self.assertEqual(second.food_positions, second_food_before)
+        self.assertEqual(list(second.worm.body.segments_head_to_tail()), second_body_before)
+        self.assertEqual(second.tick, second_tick_before)
+
+    def test_occupancy_matches_unique_body_cells_after_many_moves(self):
+        world = WormWorld(width=80, height=60, seed=12, food_target=20)
+        world.step(120)
+        body_cells = list(world.worm.body.segments_head_to_tail())
+        self.assertEqual(len(body_cells), len(set(body_cells)))
+        self.assertEqual(sum(world.occupancy), len(body_cells))
+        self.assertTrue(all(0 <= index < world.area for index in body_cells))
+
+    def test_food_count_is_refilled_after_consumption(self):
+        world = WormWorld(width=48, height=36, seed=9, food_target=10)
+        worm = world.worm
+        food_index = worm.head_index + 1
+        world.food_map[food_index] = 1
+        world.food_positions.add(food_index)
+        world.step()
+        self.assertEqual(world.food_count, 10)
+        self.assertEqual(worm.food_eaten, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
