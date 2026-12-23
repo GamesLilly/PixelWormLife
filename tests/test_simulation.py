@@ -1,6 +1,6 @@
 import unittest
 
-from wormsim.core import CircularBody, WormWorld
+from wormsim.core import CircularBody, WormColony, WormWorld
 
 
 class CircularBodyTests(unittest.TestCase):
@@ -81,6 +81,49 @@ class WormWorldTests(unittest.TestCase):
         world.step()
         self.assertEqual(world.food_count, 10)
         self.assertEqual(worm.food_eaten, 1)
+
+
+class WormColonyTests(unittest.TestCase):
+    def test_add_worm_creates_new_independent_world_and_selects_it(self):
+        colony = WormColony(width=48, height=36, seed=5, food_target=12)
+        first = colony.selected_world
+        first_food = set(first.food_positions)
+
+        new_index = colony.add_worm()
+        second = colony.selected_world
+
+        self.assertEqual(new_index, 1)
+        self.assertIsNot(first, second)
+        self.assertIsNot(first.occupancy, second.occupancy)
+        self.assertIsNot(first.food_map, second.food_map)
+        self.assertIsNot(first.rng, second.rng)
+        self.assertEqual(first.food_positions, first_food)
+
+    def test_all_worms_continue_simulating_independently(self):
+        colony = WormColony(width=48, height=36, seed=10, food_target=8)
+        colony.add_worm()
+        first, second = colony.worlds
+        second_food = set(second.food_positions)
+
+        colony.step(7)
+
+        self.assertEqual(first.tick, 7)
+        self.assertEqual(second.tick, 7)
+        self.assertIsNot(first.occupancy, second.occupancy)
+        self.assertNotEqual(first.rng.getstate(), second.rng.getstate())
+        self.assertEqual(second.food_count, 8)
+        self.assertEqual(len(second_food), 8)
+
+    def test_selecting_and_resetting_world_does_not_replace_other_worlds(self):
+        colony = WormColony(width=48, height=36, seed=20, food_target=6)
+        colony.add_worm()
+        first = colony.worlds[0]
+        colony.select(0)
+        colony.reset_selected()
+        self.assertIsNot(first, colony.worlds[0])
+        self.assertIsNot(colony.worlds[0], colony.worlds[1])
+        with self.assertRaises(IndexError):
+            colony.select(99)
 
 
 if __name__ == "__main__":
