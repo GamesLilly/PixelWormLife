@@ -35,8 +35,10 @@ TABLE_RECT = pygame.Rect(
     TABLE_WIDTH,
     TABLE_ROW_HEIGHT * TABLE_VISIBLE_ROWS,
 )
-COLUMN_WIDTHS = (62, 48, 54, TABLE_WIDTH - 62 - 48 - 54)
-COLUMN_TITLES = ("WORM", "LEN", "FOOD", "ENERGY")
+_OTHER_COLUMN_WIDTH = (TABLE_WIDTH - 62) // 4
+COLUMN_WIDTHS = (62, _OTHER_COLUMN_WIDTH, _OTHER_COLUMN_WIDTH,
+                 _OTHER_COLUMN_WIDTH, TABLE_WIDTH - 62 - 3 * _OTHER_COLUMN_WIDTH)
+COLUMN_TITLES = ("WORM", "LEN", "FOOD", "ENERGY", "AGE")
 
 ADD_BUTTON_RECT = pygame.Rect(PANEL_X, 18, PANEL_WIDTH, 42)
 
@@ -127,9 +129,10 @@ def _draw_statistics_table(
     header_font: pygame.font.Font,
     value_font: pygame.font.Font,
 ) -> None:
-    total = len(colony.worlds)
+    total = len(colony.records)
     first_row = scroll + 1
     last_row = min(total, scroll + TABLE_VISIBLE_ROWS)
+    selected_id = colony.worm_ids[colony.selected_index]
 
     _draw_text(screen, header_font, "POPULATION STATISTICS",
                COLORS["text"], (TABLE_X, WORLD_Y + 16))
@@ -158,31 +161,33 @@ def _draw_statistics_table(
         worm_index = scroll + visible_row
         if worm_index >= total:
             break
-        world = colony.worlds[worm_index]
-        worm = world.worm
+        record = colony.records[worm_index]
+        worm_id = int(record["worm_id"])
+        alive = bool(record["alive"])
         row_y = TABLE_ROW_Y + visible_row * TABLE_ROW_HEIGHT
         row_rect = pygame.Rect(TABLE_X, row_y, TABLE_WIDTH, TABLE_ROW_HEIGHT)
-        if worm_index == colony.selected_index:
+        if worm_id == selected_id:
             row_color = COLORS["selected"]
         else:
             row_color = COLORS["row_a"] if visible_row % 2 == 0 else COLORS["row_b"]
         pygame.draw.rect(screen, row_color, row_rect)
 
-        values = (
-            f"W{colony.worm_ids[worm_index]:03d}",
-            f"{worm.length:,}",
-            f"{worm.food_eaten:,}",
-            f"{worm.energy:,}",
-        )
+        age_seconds = int(record["survival_ticks"]) // BASE_TICKS_PER_SECOND
+        age_text = f"{age_seconds // 60:02d}:{age_seconds % 60:02d}"
+        values = (f"W{worm_id:03d}", f"{int(record['length']):,}",
+                  f"{int(record['food_eaten']):,}", f"{int(record['energy']):,}",
+                  age_text)
+        text_color = COLORS["text"] if alive else COLORS["muted"]
         x = TABLE_X
         for column, value in enumerate(values):
             if column == 0:
                 dot_y = row_y + TABLE_ROW_HEIGHT // 2
-                pygame.draw.circle(screen, _worm_color(colony.worm_ids[worm_index]),
-                                   (x + 9, dot_y), 4)
-                _draw_text(screen, small_font, value, COLORS["text"], (x + 17, row_y + 4))
+                dot_color = _worm_color(worm_id) if alive else COLORS["muted"]
+                pygame.draw.circle(screen, dot_color, (x + 9, dot_y), 4)
+                shown_name = value if alive else f"{value}†"
+                _draw_text(screen, small_font, shown_name, text_color, (x + 17, row_y + 4))
             else:
-                rendered = value_font.render(value, True, COLORS["text"])
+                rendered = value_font.render(value, True, text_color)
                 screen.blit(rendered, (x + COLUMN_WIDTHS[column] - rendered.get_width() - 5,
                                        row_y + 3))
             x += COLUMN_WIDTHS[column]
@@ -223,7 +228,7 @@ def _draw_footer(
     _draw_text(screen, small_font, state, state_color, (TABLE_X, top + 43))
     _draw_text(screen, small_font, f"SPEED  {speed}x", COLORS["muted"],
                (TABLE_X + 94, top + 43))
-    _draw_text(screen, small_font, f"TICK  {colony.worlds[0].tick:,}",
+    _draw_text(screen, small_font, f"TICK  {colony.selected_world.tick:,}",
                COLORS["muted"], (TABLE_X + 170, top + 43))
     _draw_text(screen, small_font, "SPACE  PAUSE     +/-  SPEED     R  REPLACE SELECTED",
                COLORS["muted"], (TABLE_X, top + 72))
@@ -259,12 +264,14 @@ def main() -> None:
                 if event.button == 1:
                     if ADD_BUTTON_RECT.collidepoint(event.pos):
                         colony.add_worm()
-                        table_scroll = max(0, len(colony.worlds) - TABLE_VISIBLE_ROWS)
+                        table_scroll = max(0, len(colony.records) - TABLE_VISIBLE_ROWS)
                     elif TABLE_RECT.collidepoint(event.pos):
                         row = (event.pos[1] - TABLE_ROW_Y) // TABLE_ROW_HEIGHT
                         selected = table_scroll + row
-                        if 0 <= selected < len(colony.worlds):
-                            colony.select(selected)
+                        if 0 <= selected < len(colony.records):
+                            selected_record = colony.records[selected]
+                            if bool(selected_record["alive"]):
+                                colony.select(colony.worm_ids.index(int(selected_record["worm_id"])))
                 elif event.button == 4 and TABLE_RECT.collidepoint(event.pos):
                     table_scroll = max(0, table_scroll - 1)
                 elif event.button == 5 and TABLE_RECT.collidepoint(event.pos):

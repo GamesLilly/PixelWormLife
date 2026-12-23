@@ -235,6 +235,24 @@ class WormColonyTests(unittest.TestCase):
         self.assertIsNot(colony.worlds[1], dead_world)
         self.assertTrue(colony.worlds[1].worm.alive)
 
+    def test_dead_worm_statistics_are_retained_after_respawn(self):
+        colony = WormColony(width=48, height=36, seed=121, food_target=0)
+        old_id = colony.worm_ids[0]
+        colony.worlds[0].worm.energy = 0
+        colony.step(1)
+        self.assertEqual(len(colony.records), 2)
+        self.assertEqual(colony.records[0]["worm_id"], old_id)
+        self.assertFalse(colony.records[0]["alive"])
+        self.assertEqual(colony.records[0]["survival_ticks"], 1)
+        self.assertEqual(colony.records[0]["energy"], 0)
+        self.assertTrue(colony.records[1]["alive"])
+
+    def test_live_worm_survival_time_is_updated(self):
+        colony = WormColony(width=48, height=36, seed=122, food_target=0)
+        colony.step(7)
+        self.assertEqual(colony.records[0]["survival_ticks"], 7)
+        self.assertTrue(colony.records[0]["alive"])
+
     def test_selecting_and_resetting_world_does_not_replace_other_worlds(self):
         colony = WormColony(width=48, height=36, seed=20, food_target=6)
         colony.add_worm()

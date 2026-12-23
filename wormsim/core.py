@@ -664,6 +664,26 @@ class WormColony:
         self.worlds: list[WormWorld] = [first_world]
         self.worm_ids: list[int] = [1]
         self.selected_index = 0
+        self.records: list[dict[str, int | bool]] = []
+        self._record_by_id: dict[int, dict[str, int | bool]] = {}
+        self._register_record(1, first_world)
+
+    def _register_record(self, worm_id: int, world: WormWorld) -> None:
+        record: dict[str, int | bool] = {
+            "worm_id": worm_id, "length": world.worm.length,
+            "food_eaten": world.worm.food_eaten, "energy": world.worm.energy,
+            "survival_ticks": world.tick, "alive": True,
+        }
+        self.records.append(record)
+        self._record_by_id[worm_id] = record
+
+    def _update_record(self, worm_id: int, world: WormWorld) -> None:
+        record = self._record_by_id[worm_id]
+        record["length"] = world.worm.length
+        record["food_eaten"] = world.worm.food_eaten
+        record["energy"] = world.worm.energy
+        record["survival_ticks"] = world.tick
+        record["alive"] = world.worm.alive
 
     @property
     def selected_world(self) -> WormWorld:
@@ -693,6 +713,7 @@ class WormColony:
         worm_id, world = self._create_world()
         self.worlds.append(world)
         self.worm_ids.append(worm_id)
+        self._register_record(worm_id, world)
         self.selected_index = len(self.worlds) - 1
         return self.selected_index
 
@@ -703,9 +724,13 @@ class WormColony:
 
     def reset_selected(self) -> None:
         """Manually replace the highlighted worm without counting a death."""
+        old_id = self.worm_ids[self.selected_index]
+        self._update_record(old_id, self.worlds[self.selected_index])
+        self._record_by_id[old_id]["alive"] = False
         worm_id, world = self._create_world()
         self.worlds[self.selected_index] = world
         self.worm_ids[self.selected_index] = worm_id
+        self._register_record(worm_id, world)
 
     def step(self, steps: int = 1) -> None:
         """Advance all worlds in lockstep and respawn any worm that dies."""
@@ -714,9 +739,13 @@ class WormColony:
         for _ in range(steps):
             for index in range(len(self.worlds)):
                 world = self.worlds[index]
+                worm_id = self.worm_ids[index]
                 world.step(1)
+                self._update_record(worm_id, world)
                 if not world.worm.alive:
+                    self._record_by_id[worm_id]["alive"] = False
                     self.death_count += 1
-                    worm_id, replacement = self._create_world()
+                    replacement_id, replacement = self._create_world()
                     self.worlds[index] = replacement
-                    self.worm_ids[index] = worm_id
+                    self.worm_ids[index] = replacement_id
+                    self._register_record(replacement_id, replacement)
